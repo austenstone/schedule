@@ -75,7 +75,7 @@
     "@types/node": "^26.6.11",
     "@vercel/ncc": "^0.45.0",
     "eslint": "^10.16.0",
-    "eslint-plugin-jest": "^29.17.2",
+    "eslint-plugin-jest": "^29.17.4",
     "globals": "^17.15.0",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.15",
