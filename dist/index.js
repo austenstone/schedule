@@ -37807,9 +37807,10 @@ function addDuration(ref, duration) {
         duration["millisecond"] = duration["ms"];
         delete duration["ms"];
     }
+    let months = 0;
     if ("year" in duration) {
         const floor = Math.floor(duration["year"]);
-        date.setFullYear(date.getFullYear() + floor);
+        months += floor * 12;
         const remainingFraction = duration["year"] - floor;
         if (remainingFraction > 0) {
             duration.month = duration?.month ?? 0;
@@ -37818,7 +37819,7 @@ function addDuration(ref, duration) {
     }
     if ("quarter" in duration) {
         const floor = Math.floor(duration["quarter"]);
-        date.setMonth(date.getMonth() + floor * 3);
+        months += floor * 3;
         const remainingFraction = duration["quarter"] - floor;
         if (remainingFraction > 0) {
             duration.month = duration?.month ?? 0;
@@ -37827,12 +37828,15 @@ function addDuration(ref, duration) {
     }
     if ("month" in duration) {
         const floor = Math.floor(duration["month"]);
-        date.setMonth(date.getMonth() + floor);
+        months += floor;
         const remainingFraction = duration["month"] - floor;
         if (remainingFraction > 0) {
             duration.week = duration?.week ?? 0;
             duration.week += remainingFraction * 4;
         }
+    }
+    if (months !== 0) {
+        addMonthsWithinTargetMonth(date, months);
     }
     if ("week" in duration) {
         const floor = Math.floor(duration["week"]);
@@ -37885,6 +37889,15 @@ function addDuration(ref, duration) {
     }
     return date;
 }
+function addMonthsWithinTargetMonth(date, months) {
+    const targetMonth = date.getMonth() + months;
+    date.setMonth(targetMonth, Math.min(date.getDate(), daysInMonth(date.getFullYear(), targetMonth)));
+}
+function daysInMonth(year, month) {
+    const lastDay = new Date(0);
+    lastDay.setUTCFullYear(year, month + 1, 0);
+    return lastDay.getUTCDate();
+}
 function reverseDuration(duration) {
     const reversed = {};
     for (const key in duration) {
@@ -37906,6 +37919,12 @@ class ReferenceWithTimezone {
     }
     static fromDate(date) {
         return new ReferenceWithTimezone(date);
+    }
+    static fromResult(result) {
+        const timezoneOffset = result.start.isCertain("timezoneOffset")
+            ? result.start.get("timezoneOffset")
+            : result.reference.timezoneOffset;
+        return new ReferenceWithTimezone(result.start.date(), timezoneOffset);
     }
     static fromInput(input, timezoneOverrides) {
         if (input instanceof Date) {
@@ -37969,7 +37988,9 @@ class ParsingComponents {
         }
         else {
             implySimilarTime(components, date);
-            components.imply("timezoneOffset", reference.getTimezoneOffset());
+            if (reference.timezoneOffset !== null) {
+                components.imply("timezoneOffset", reference.timezoneOffset);
+            }
             if ("day" in duration) {
                 components.assign("day", date.getDate());
                 components.assign("month", date.getMonth() + 1);
@@ -38059,6 +38080,7 @@ class ParsingComponents {
         const component = new ParsingComponents(this.reference);
         component.knownValues = {};
         component.impliedValues = {};
+        component._tags = new Set(this._tags);
         for (const key in this.knownValues) {
             component.knownValues[key] = this.knownValues[key];
         }
@@ -38182,6 +38204,37 @@ class ParsingResult {
     }
 }
 //# sourceMappingURL=results.js.map
+;// ./node_modules/chrono-node/dist/esm/common/parsers/AbstractParserWithWordBoundary.js
+class AbstractParserWithWordBoundaryChecking {
+    innerPatternHasChange(context, currentInnerPattern) {
+        return this.innerPattern(context) !== currentInnerPattern;
+    }
+    patternLeftBoundary() {
+        return `(\\W|^)`;
+    }
+    cachedInnerPattern = null;
+    cachedPattern = null;
+    pattern(context) {
+        if (this.cachedInnerPattern) {
+            if (!this.innerPatternHasChange(context, this.cachedInnerPattern)) {
+                return this.cachedPattern;
+            }
+        }
+        this.cachedInnerPattern = this.innerPattern(context);
+        this.cachedPattern = new RegExp(`${this.patternLeftBoundary()}${this.cachedInnerPattern.source}`, this.cachedInnerPattern.flags);
+        return this.cachedPattern;
+    }
+    extract(context, match) {
+        const header = match[1] ?? "";
+        match.index = match.index + header.length;
+        match[0] = match[0].substring(header.length);
+        for (let i = 2; i < match.length; i++) {
+            match[i - 1] = match[i];
+        }
+        return this.innerExtract(context, match);
+    }
+}
+//# sourceMappingURL=AbstractParserWithWordBoundary.js.map
 ;// ./node_modules/chrono-node/dist/esm/utils/pattern.js
 function repeatedTimeunitPattern(prefix, singleTimeunitPattern, connectorPattern = "\\s{0,5},?\\s{0,5}") {
     const singleTimeunitPatternNoCapture = singleTimeunitPattern.replace(/\((?!\?)/g, "(?:");
@@ -38221,7 +38274,8 @@ function findMostLikelyADYear(yearNumber) {
     }
     return yearNumber;
 }
-function findYearClosestToRef(refDate, day, month) {
+function findYearClosestToRef(reference, day, month) {
+    const refDate = reference.getDateWithAdjustedTimezone();
     let date = new Date(refDate);
     date.setMonth(month - 1);
     date.setDate(day);
@@ -38249,6 +38303,8 @@ const WEEKDAY_DICTIONARY = {
     tuesday: 2,
     tue: 2,
     "tue.": 2,
+    tues: 2,
+    "tues.": 2,
     wednesday: 3,
     wed: 3,
     "wed.": 3,
@@ -38417,9 +38473,13 @@ const TIME_UNIT_DICTIONARY = {
     years: "year",
     ...TIME_UNIT_DICTIONARY_NO_ABBR,
 };
-const NUMBER_PATTERN = `(?:${matchAnyPattern(INTEGER_WORD_DICTIONARY)}|[0-9]+|[0-9]+\\.[0-9]+|half(?:\\s{0,2}an?)?|an?\\b(?:\\s{0,2}few)?|few|several|the|a?\\s{0,2}couple\\s{0,2}(?:of)?)`;
+const NUMBER_PATTERN = `(?:(?:${matchAnyPattern(INTEGER_WORD_DICTIONARY)}|[0-9]+)\\s{1,2}and\\s{1,2}an?\\s{1,2}half|${matchAnyPattern(INTEGER_WORD_DICTIONARY)}|[0-9]+|[0-9]+\\.[0-9]+|half(?:\\s{0,2}an?)?|an?\\s{1,2}half|an?\\b(?:\\s{0,2}few)?|few|several|the|a?\\s{0,2}couple\\s{0,2}(?:of)?)`;
 function parseNumberPattern(match) {
     const num = match.toLowerCase();
+    const andAHalfMatch = num.match(/^(\S+)\s+and\s+an?\s+half$/);
+    if (andAHalfMatch) {
+        return parseNumberPattern(andAHalfMatch[1]) + 0.5;
+    }
     if (INTEGER_WORD_DICTIONARY[num] !== undefined) {
         return INTEGER_WORD_DICTIONARY[num];
     }
@@ -38495,37 +38555,33 @@ function collectDateTimeFragment(fragments, match) {
     fragments[unit] = num;
 }
 //# sourceMappingURL=constants.js.map
-;// ./node_modules/chrono-node/dist/esm/common/parsers/AbstractParserWithWordBoundary.js
-class AbstractParserWithWordBoundaryChecking {
-    innerPatternHasChange(context, currentInnerPattern) {
-        return this.innerPattern(context) !== currentInnerPattern;
+;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENTimeUnitRangeParser.js
+
+
+
+
+const AMOUNT = `(?:[0-9]+|${matchAnyPattern(INTEGER_WORD_DICTIONARY)})`;
+class ENTimeUnitRangeParser extends AbstractParserWithWordBoundaryChecking {
+    patternRegex;
+    constructor(strictMode) {
+        super();
+        const units = strictMode ? TIME_UNIT_DICTIONARY_NO_ABBR : TIME_UNIT_DICTIONARY;
+        this.patternRegex = new RegExp(`in\\s+(${AMOUNT})\\s+to\\s+(${AMOUNT})\\s+(${matchAnyPattern(units)})\\b`, "i");
     }
-    patternLeftBoundary() {
-        return `(\\W|^)`;
+    innerPattern() {
+        return this.patternRegex;
     }
-    cachedInnerPattern = null;
-    cachedPattern = null;
-    pattern(context) {
-        if (this.cachedInnerPattern) {
-            if (!this.innerPatternHasChange(context, this.cachedInnerPattern)) {
-                return this.cachedPattern;
-            }
+    innerExtract(context, match) {
+        const unit = TIME_UNIT_DICTIONARY[match[3].toLowerCase()];
+        const start = parseNumberPattern(match[1]);
+        const end = parseNumberPattern(match[2]);
+        if (end < start) {
+            return null;
         }
-        this.cachedInnerPattern = this.innerPattern(context);
-        this.cachedPattern = new RegExp(`${this.patternLeftBoundary()}${this.cachedInnerPattern.source}`, this.cachedInnerPattern.flags);
-        return this.cachedPattern;
-    }
-    extract(context, match) {
-        const header = match[1] ?? "";
-        match.index = match.index + header.length;
-        match[0] = match[0].substring(header.length);
-        for (let i = 2; i < match.length; i++) {
-            match[i - 1] = match[i];
-        }
-        return this.innerExtract(context, match);
+        return context.createParsingResult(match.index, match[0], ParsingComponents.createRelativeFromReference(context.reference, { [unit]: start }), ParsingComponents.createRelativeFromReference(context.reference, { [unit]: end }));
     }
 }
-//# sourceMappingURL=AbstractParserWithWordBoundary.js.map
+//# sourceMappingURL=ENTimeUnitRangeParser.js.map
 ;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENTimeUnitWithinFormatParser.js
 
 
@@ -38568,10 +38624,10 @@ class ENTimeUnitWithinFormatParser extends AbstractParserWithWordBoundaryCheckin
 
 
 const PATTERN = new RegExp(`(?:on\\s{0,3})?` +
-    `(${ORDINAL_NUMBER_PATTERN})` +
+    `(${ORDINAL_NUMBER_PATTERN})\\.?` +
     `(?:` +
     `\\s{0,3}(?:to|\\-|\\–|until|through|till)\\s{0,3}` +
-    `(${ORDINAL_NUMBER_PATTERN})` +
+    `(${ORDINAL_NUMBER_PATTERN})\\.?` +
     ")?" +
     `(?:-|/|\\s{0,3}(?:of)?\\s{0,3})` +
     `(${matchAnyPattern(MONTH_DICTIONARY)})` +
@@ -38603,7 +38659,7 @@ class ENMonthNameLittleEndianParser extends AbstractParserWithWordBoundaryChecki
             result.start.assign("year", yearNumber);
         }
         else {
-            const year = findYearClosestToRef(context.refDate, day, month);
+            const year = findYearClosestToRef(context.reference, day, month);
             result.start.imply("year", year);
         }
         if (match[DATE_TO_GROUP]) {
@@ -38622,7 +38678,8 @@ class ENMonthNameLittleEndianParser extends AbstractParserWithWordBoundaryChecki
 
 
 
-const ENMonthNameMiddleEndianParser_PATTERN = new RegExp(`(${matchAnyPattern(MONTH_DICTIONARY)})` +
+const MONTHS_BEFORE_DAY = { ...MONTH_DICTIONARY, "may.": MONTH_DICTIONARY.may };
+const ENMonthNameMiddleEndianParser_PATTERN = new RegExp(`(${matchAnyPattern(MONTHS_BEFORE_DAY)})` +
     "(?:-|/|\\s*,?\\s*)" +
     `(${ORDINAL_NUMBER_PATTERN})(?!\\s*(?:am|pm))\\s*` +
     "(?:" +
@@ -38648,7 +38705,7 @@ class ENMonthNameMiddleEndianParser extends AbstractParserWithWordBoundaryChecki
         return ENMonthNameMiddleEndianParser_PATTERN;
     }
     innerExtract(context, match) {
-        const month = MONTH_DICTIONARY[match[ENMonthNameMiddleEndianParser_MONTH_NAME_GROUP].toLowerCase()];
+        const month = MONTHS_BEFORE_DAY[match[ENMonthNameMiddleEndianParser_MONTH_NAME_GROUP].toLowerCase()];
         const day = parseOrdinalNumberPattern(match[ENMonthNameMiddleEndianParser_DATE_GROUP]);
         if (day > 31) {
             return null;
@@ -38669,7 +38726,7 @@ class ENMonthNameMiddleEndianParser extends AbstractParserWithWordBoundaryChecki
             components.assign("year", year);
         }
         else {
-            const year = findYearClosestToRef(context.refDate, day, month);
+            const year = findYearClosestToRef(context.reference, day, month);
             components.imply("year", year);
         }
         if (!match[ENMonthNameMiddleEndianParser_DATE_TO_GROUP]) {
@@ -38694,7 +38751,7 @@ const ENMonthNameParser_PATTERN = new RegExp(`((?:in)\\s*)?` +
     `(${matchAnyPattern(MONTH_DICTIONARY)})` +
     `\\s*` +
     `(?:` +
-    `(?:,|-|of)?\\s*(${YEAR_PATTERN})?` +
+    `(?:,|-|of)?\\s*(${YEAR_PATTERN})` +
     ")?" +
     "(?=[^\\s\\w]|\\s+[^0-9]|\\s+$|$)", "i");
 const PREFIX_GROUP = 1;
@@ -38706,20 +38763,26 @@ class ENMonthNameParser extends AbstractParserWithWordBoundaryChecking {
     }
     innerExtract(context, match) {
         const monthName = match[ENMonthNameParser_MONTH_NAME_GROUP].toLowerCase();
-        if (match[0].length <= 3 && !FULL_MONTH_NAME_DICTIONARY[monthName]) {
+        const atEnd = match.index + match[0].length === context.text.length;
+        const text = atEnd ? match[0].trimEnd() : match[0];
+        if (text.length <= 3 && !FULL_MONTH_NAME_DICTIONARY[monthName]) {
             return null;
         }
-        const result = context.createParsingResult(match.index + (match[PREFIX_GROUP] || "").length, match.index + match[0].length);
+        const result = context.createParsingResult(match.index + (match[PREFIX_GROUP] || "").length, match.index + match[0].trimEnd().length);
         result.start.imply("day", 1);
         result.start.addTag("parser/ENMonthNameParser");
         const month = MONTH_DICTIONARY[monthName];
         result.start.assign("month", month);
         if (match[ENMonthNameParser_YEAR_GROUP]) {
+            const nextText = context.text.substring(match.index + match[0].length);
+            if (/^\d{2}$/.test(match[ENMonthNameParser_YEAR_GROUP]) && /^\s*,\s*\d{4}(?!\d)/.test(nextText)) {
+                return null;
+            }
             const year = parseYear(match[ENMonthNameParser_YEAR_GROUP]);
             result.start.assign("year", year);
         }
         else {
-            const year = findYearClosestToRef(context.refDate, 1, month);
+            const year = findYearClosestToRef(context.reference, 1, month);
             result.start.imply("year", year);
         }
         return result;
@@ -38852,6 +38915,13 @@ function followingTimePatten(followingPhase, followingSuffix) {
         `(?:\\s*(a\\.m\\.|p\\.m\\.|am?|pm?))?` +
         `${followingSuffix}`, "i");
 }
+function isAttachedTimezoneOffset(text) {
+    const match = text.match(/^-(\d{2})(?::(\d{2}))?$/);
+    if (!match) {
+        return false;
+    }
+    return parseInt(match[1]) * 60 + parseInt(match[2] || "0") <= 14 * 60;
+}
 const HOUR_GROUP = 2;
 const MINUTE_GROUP = 3;
 const SECOND_GROUP = 4;
@@ -38903,7 +38973,8 @@ class AbstractTimeExpressionParser {
             }
         }
         if (!followingMatch ||
-            followingMatch[0].match(/^\s*([+-])\s*\d{3,4}$/)) {
+            followingMatch[0].match(/^\s*([+-])\s*\d{3,4}$/) ||
+            (match[SECOND_GROUP] != null && isAttachedTimezoneOffset(followingMatch[0]))) {
             return this.checkAndReturnWithoutFollowingPattern(result);
         }
         result.end = this.extractFollowingTimeComponents(context, followingMatch, result);
@@ -39042,11 +39113,15 @@ class AbstractTimeExpressionParser {
                         result.start.assign("hour", 0);
                     }
                 }
-                else {
+                else if (result.start.get("hour") == 12) {
                     result.start.imply("meridiem", Meridiem.PM);
-                    if (result.start.get("hour") != 12) {
-                        result.start.assign("hour", result.start.get("hour") + 12);
-                    }
+                }
+                else if ((result.start.get("hour") + 12) * 60 + result.start.get("minute") <= hour * 60 + minute) {
+                    result.start.imply("meridiem", Meridiem.PM);
+                    result.start.assign("hour", result.start.get("hour") + 12);
+                }
+                else {
+                    result.start.imply("meridiem", Meridiem.AM);
                 }
             }
         }
@@ -39065,6 +39140,10 @@ class AbstractTimeExpressionParser {
                     components.assign("hour", hour + 12);
                     components.assign("meridiem", Meridiem.PM);
                 }
+            }
+            else if (result.start.isCertain("meridiem") && hour > 0 && hour < result.start.get("hour")) {
+                components.assign("hour", hour + 12);
+                components.imply("meridiem", Meridiem.PM);
             }
             else if (hour > 12) {
                 components.imply("meridiem", Meridiem.PM);
@@ -39177,7 +39256,8 @@ class ENTimeExpressionParser extends AbstractTimeExpressionParser {
         if (!components) {
             return components;
         }
-        if (match[0].endsWith("night")) {
+        const text = match[0].toLowerCase();
+        if (text.endsWith("night")) {
             const hour = components.get("hour");
             if (hour >= 6 && hour < 12) {
                 components.assign("hour", components.get("hour") + 12);
@@ -39187,14 +39267,14 @@ class ENTimeExpressionParser extends AbstractTimeExpressionParser {
                 components.assign("meridiem", Meridiem.AM);
             }
         }
-        if (match[0].endsWith("afternoon")) {
+        if (text.endsWith("afternoon")) {
             components.assign("meridiem", Meridiem.PM);
             const hour = components.get("hour");
             if (hour >= 0 && hour <= 6) {
                 components.assign("hour", components.get("hour") + 12);
             }
         }
-        if (match[0].endsWith("morning")) {
+        if (text.endsWith("morning")) {
             components.assign("meridiem", Meridiem.AM);
             const hour = components.get("hour");
             if (hour < 12) {
@@ -39212,6 +39292,21 @@ class ENTimeExpressionParser extends AbstractTimeExpressionParser {
     }
 }
 //# sourceMappingURL=ENTimeExpressionParser.js.map
+;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENBetweenTimeExpressionParser.js
+
+class ENBetweenTimeExpressionParser extends ENTimeExpressionParser {
+    primaryPrefix() {
+        return "\\bbetween\\s+";
+    }
+    followingPhase() {
+        return "\\s+and\\s+";
+    }
+    extract(context, match) {
+        const result = super.extract(context, match);
+        return result?.end && /[:：]|[ap]\.?m/i.test(result.text) ? result : null;
+    }
+}
+//# sourceMappingURL=ENBetweenTimeExpressionParser.js.map
 ;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENTimeUnitAgoFormatParser.js
 
 
@@ -39241,8 +39336,8 @@ class ENTimeUnitAgoFormatParser extends AbstractParserWithWordBoundaryChecking {
 
 
 
-const ENTimeUnitLaterFormatParser_PATTERN = new RegExp(`(${TIME_UNITS_PATTERN})\\s{0,5}(?:later|after|from now|henceforth|forward|out)` + "(?=(?:\\W|$))", "i");
-const ENTimeUnitLaterFormatParser_STRICT_PATTERN = new RegExp(`(${TIME_UNITS_NO_ABBR_PATTERN})\\s{0,5}(later|after|from now)(?=\\W|$)`, "i");
+const ENTimeUnitLaterFormatParser_PATTERN = new RegExp(`(${TIME_UNITS_PATTERN})\\s{0,5}(?:later|after|from now|from|henceforth|forward|out)` + "(?=(?:\\W|$))", "i");
+const ENTimeUnitLaterFormatParser_STRICT_PATTERN = new RegExp(`(${TIME_UNITS_NO_ABBR_PATTERN})\\s{0,5}(later|after|from now|from)(?=\\W|$)`, "i");
 const GROUP_NUM_TIMEUNITS = 1;
 class ENTimeUnitLaterFormatParser extends AbstractParserWithWordBoundaryChecking {
     strictMode;
@@ -39304,18 +39399,21 @@ class MergingRefiner {
 
 
 class AbstractMergeDateRangeRefiner extends MergingRefiner {
+    shouldCopyComponent(key, source, target) {
+        return !target.isCertain(key);
+    }
     shouldMergeResults(textBetween, currentResult, nextResult) {
         return !currentResult.end && !nextResult.end && textBetween.match(this.patternBetween()) != null;
     }
     mergeResults(textBetween, fromResult, toResult) {
         if (!fromResult.start.isOnlyWeekdayComponent() && !toResult.start.isOnlyWeekdayComponent()) {
             toResult.start.getCertainComponents().forEach((key) => {
-                if (!fromResult.start.isCertain(key)) {
+                if (this.shouldCopyComponent(key, toResult.start, fromResult.start)) {
                     fromResult.start.imply(key, toResult.start.get(key));
                 }
             });
             fromResult.start.getCertainComponents().forEach((key) => {
-                if (!toResult.start.isCertain(key)) {
+                if (this.shouldCopyComponent(key, fromResult.start, toResult.start)) {
                     toResult.start.imply(key, fromResult.start.get(key));
                 }
             });
@@ -39323,7 +39421,12 @@ class AbstractMergeDateRangeRefiner extends MergingRefiner {
         if (fromResult.start.date() > toResult.start.date()) {
             let fromDate = fromResult.start.date();
             let toDate = toResult.start.date();
-            if (toResult.start.isOnlyWeekdayComponent() && addDuration(toDate, { day: 7 }) > fromDate) {
+            if (fromResult.start.isOnlyTime() &&
+                toResult.start.isOnlyTime() &&
+                addDuration(toDate, { day: 1 }) > fromDate) {
+                toResult.start.addDurationAsImplied({ day: 1 });
+            }
+            else if (toResult.start.isOnlyWeekdayComponent() && addDuration(toDate, { day: 7 }) > fromDate) {
                 toDate = addDuration(toDate, { day: 7 });
                 toResult.start.imply("day", toDate.getDate());
                 toResult.start.imply("month", toDate.getMonth() + 1);
@@ -39361,11 +39464,105 @@ class AbstractMergeDateRangeRefiner extends MergingRefiner {
     }
 }
 //# sourceMappingURL=AbstractMergeDateRangeRefiner.js.map
+;// ./node_modules/chrono-node/dist/esm/locales/en/refiners/ENEndOfPeriodRefiner.js
+const END_OF_PERIOD_TAG = "refiner/ENEndOfPeriodRefiner";
+const PREFIX_PATTERN = /\b(?:last\s+day|end)\s+of\s+(?:the\s+)?$/i;
+const RELATIVE_PERIOD_PATTERN = /^(this|last|past|next)\s*(week|month|year)$/i;
+const RELATIVE_YEAR_SUFFIX_PATTERN = /^\s+(this|last|past|next)\s+year(?=\W|$)/i;
+function modifierOffset(modifier) {
+    return modifier === "next" ? 1 : modifier === "last" || modifier === "past" ? -1 : 0;
+}
+class ENEndOfPeriodRefiner {
+    refine(context, results) {
+        results.forEach((result) => {
+            const prefix = context.text.substring(0, result.index).match(PREFIX_PATTERN);
+            if (!prefix) {
+                return;
+            }
+            const relativePeriod = result.text.match(RELATIVE_PERIOD_PATTERN);
+            if (relativePeriod) {
+                const modifier = relativePeriod[1].toLowerCase();
+                this.moveToEndOfRelativePeriod(context, result, modifier, relativePeriod[2].toLowerCase());
+            }
+            else if (result.start.isCertain("month") && !result.start.isCertain("day")) {
+                this.moveToEndOfMonth(context, result);
+            }
+            else {
+                return;
+            }
+            result.start.imply("hour", 12);
+            result.start.imply("minute", 0);
+            result.start.imply("second", 0);
+            result.start.imply("millisecond", 0);
+            if (!result.start.isCertain("timezoneOffset")) {
+                result.start.delete("timezoneOffset");
+            }
+            result.index -= prefix[0].length;
+            result.text = prefix[0] + result.text;
+            result.addTag(END_OF_PERIOD_TAG);
+        });
+        return results;
+    }
+    moveToEndOfRelativePeriod(context, result, modifier, period) {
+        const offset = modifierOffset(modifier);
+        const referenceDate = context.reference.getDateWithAdjustedTimezone();
+        let lastDay;
+        if (period === "week") {
+            lastDay = new Date(referenceDate.getTime());
+            lastDay.setDate(referenceDate.getDate() + (6 - referenceDate.getDay()) + offset * 7);
+        }
+        else if (period === "month") {
+            lastDay = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + offset + 1, 0);
+        }
+        else {
+            lastDay = new Date(referenceDate.getFullYear() + offset, 11, 31);
+        }
+        result.start.assign("day", lastDay.getDate());
+        result.start.assign("month", lastDay.getMonth() + 1);
+        result.start.assign("year", lastDay.getFullYear());
+        result.start.delete("weekday");
+        result.start.imply("weekday", lastDay.getDay());
+    }
+    moveToEndOfMonth(context, result) {
+        let year = result.start.get("year");
+        const month = result.start.get("month");
+        const suffix = context.text.substring(result.index + result.text.length).match(RELATIVE_YEAR_SUFFIX_PATTERN);
+        if (suffix) {
+            const modifier = suffix[1].toLowerCase();
+            const referenceYear = context.reference.getDateWithAdjustedTimezone().getFullYear();
+            year = referenceYear + modifierOffset(modifier);
+            result.start.assign("year", year);
+            result.text += suffix[0];
+        }
+        if (context.option.forwardDate && !result.start.isCertain("year")) {
+            const referenceDate = context.reference.getDateWithAdjustedTimezone();
+            while (new Date(year, month, 0, 12) < referenceDate) {
+                year++;
+            }
+            result.start.imply("year", year);
+        }
+        result.start.assign("day", new Date(year, month, 0).getDate());
+    }
+}
+//# sourceMappingURL=ENEndOfPeriodRefiner.js.map
 ;// ./node_modules/chrono-node/dist/esm/locales/en/refiners/ENMergeDateRangeRefiner.js
+
 
 class ENMergeDateRangeRefiner extends AbstractMergeDateRangeRefiner {
     patternBetween() {
         return /^\s*(to|-|–|until|through|till)\s*$/i;
+    }
+    mergeResults(textBetween, fromResult, toResult) {
+        const result = super.mergeResults(textBetween, fromResult, toResult);
+        for (const component of [result.start, result.end]) {
+            if (component.tags().has(END_OF_PERIOD_TAG) && !component.isCertain("year")) {
+                component.assign("day", new Date(component.get("year"), component.get("month"), 0).getDate());
+            }
+        }
+        return result;
+    }
+    shouldCopyComponent(key, source, target) {
+        return (super.shouldCopyComponent(key, source, target) && !(key === "day" && source.tags().has(END_OF_PERIOD_TAG)));
     }
 }
 //# sourceMappingURL=ENMergeDateRangeRefiner.js.map
@@ -39501,7 +39698,8 @@ class ExtractTimezoneAbbrRefiner {
             context.debug(() => {
                 console.log(`Extracting timezone: '${timezoneAbbr}' into: ${extractedTimezoneOffset} for: ${result.start}`);
             });
-            const currentTimezoneOffset = result.start.get("timezoneOffset");
+            const currentTimezoneOffset = result.start.get("timezoneOffset") ??
+                (result.start.tags().has("result/relativeDate") ? result.reference.getTimezoneOffset() : null);
             if (currentTimezoneOffset !== null && extractedTimezoneOffset != currentTimezoneOffset) {
                 if (result.start.isCertain("timezoneOffset")) {
                     return;
@@ -39541,6 +39739,11 @@ class ExtractTimezoneOffsetRefiner {
             const suffix = context.text.substring(result.index + result.text.length);
             const match = TIMEZONE_OFFSET_PATTERN.exec(suffix);
             if (!match) {
+                return;
+            }
+            if (!result.start.isCertain("hour") &&
+                !/\d{4}-\d{1,2}-\d{1,2}$/.test(result.text) &&
+                /^-\d{1,2}:\d{2}/.test(match[0])) {
                 return;
             }
             context.debug(() => {
@@ -39611,6 +39814,9 @@ function createParsingComponentsAtWeekday(reference, weekday, modifier) {
     let components = new ParsingComponents(reference);
     components = components.addDurationAsImplied({ day: daysToWeekday });
     components.assign("weekday", weekday);
+    if (modifier == "last") {
+        components.addTag("result/lastWeekday");
+    }
     return components;
 }
 function getDaysToWeekday(refDate, weekday, modifier) {
@@ -39690,7 +39896,9 @@ class ForwardDateRefiner {
                     }
                 }
             }
-            if (result.start.isOnlyWeekdayComponent() && refDate > result.start.date()) {
+            if (result.start.isOnlyWeekdayComponent() &&
+                !result.start.tags().has("result/lastWeekday") &&
+                context.reference.instant > result.start.date()) {
                 let daysToAdd = getDaysForwardToWeekday(refDate, result.start.get("weekday")) || 7;
                 const forwardedWeekday = addDuration(refDate, { day: daysToAdd });
                 implySimilarDate(result.start, forwardedWeekday);
@@ -39706,8 +39914,8 @@ class ForwardDateRefiner {
                     });
                 }
             }
-            if (result.start.isDateWithUnknownYear() && refDate > result.start.date()) {
-                for (let i = 0; i < 3 && refDate > result.start.date(); i++) {
+            if (result.start.isDateWithUnknownYear() && context.reference.instant > result.start.date()) {
+                for (let i = 0; i < 3 && context.reference.instant > result.start.date(); i++) {
                     result.start.imply("year", result.start.get("year") + 1);
                     context.debug(() => {
                         console.log(`${this.constructor.name} adjusted ${result} year (${result.start})`);
@@ -39774,7 +39982,7 @@ const ISOFormatParser_PATTERN = new RegExp("([0-9]{4})\\-([0-9]{1,2})\\-([0-9]{1
     "(?:T" +
     "([0-9]{1,2}):([0-9]{1,2})" +
     "(?:" +
-    ":([0-9]{1,2})(?:\\.(\\d{1,4}))?" +
+    ":([0-9]{1,2})(?:\\.(\\d+))?" +
     ")?" +
     "(" +
     "Z|([+-]\\d{2}):?(\\d{2})?" +
@@ -39808,7 +40016,7 @@ class ISOFormatParser extends AbstractParserWithWordBoundaryChecking {
                 components.assign("second", parseInt(match[SECOND_NUMBER_GROUP]));
             }
             if (match[MILLISECOND_NUMBER_GROUP] != null) {
-                components.assign("millisecond", parseInt(match[MILLISECOND_NUMBER_GROUP]));
+                components.assign("millisecond", parseInt(match[MILLISECOND_NUMBER_GROUP].padEnd(3, "0").slice(0, 3)));
             }
             if (match[TZD_GROUP] != null) {
                 let offset = 0;
@@ -39818,12 +40026,9 @@ class ISOFormatParser extends AbstractParserWithWordBoundaryChecking {
                     if (match[TZD_MINUTE_OFFSET_GROUP] != null) {
                         minuteOffset = parseInt(match[TZD_MINUTE_OFFSET_GROUP]);
                     }
-                    offset = hourOffset * 60;
-                    if (offset < 0) {
-                        offset -= minuteOffset;
-                    }
-                    else {
-                        offset += minuteOffset;
+                    offset = Math.abs(hourOffset) * 60 + minuteOffset;
+                    if (match[TZD_HOUR_OFFSET_GROUP][0] === "-" && offset !== 0) {
+                        offset = -offset;
                     }
                 }
                 components.assign("timezoneOffset", offset);
@@ -39833,6 +40038,111 @@ class ISOFormatParser extends AbstractParserWithWordBoundaryChecking {
     }
 }
 //# sourceMappingURL=ISOFormatParser.js.map
+;// ./node_modules/chrono-node/dist/esm/calculation/weekDates.js
+/* unused harmony import specifier */ var weekDates_ReferenceWithTimezone;
+
+function weekDateFromReference(date) {
+    const refDate = date instanceof weekDates_ReferenceWithTimezone ? date.getDateWithAdjustedTimezone() : date;
+    const year = refDate.getFullYear();
+    const month = refDate.getMonth();
+    const day = refDate.getDate();
+    const utc = new Date(Date.UTC(year, month, day, 12));
+    utc.setUTCFullYear(year);
+    const isoWeekday = utc.getUTCDay() || 7;
+    const thursday = new Date(utc.getTime());
+    thursday.setUTCDate(thursday.getUTCDate() + (4 - isoWeekday));
+    const isoYear = thursday.getUTCFullYear();
+    const jan4 = new Date(Date.UTC(isoYear, 0, 4, 12));
+    jan4.setUTCFullYear(isoYear);
+    const jan4IsoWeekday = jan4.getUTCDay() || 7;
+    const week1Monday = new Date(jan4.getTime());
+    week1Monday.setUTCDate(week1Monday.getUTCDate() - (jan4IsoWeekday - 1));
+    const thisMonday = new Date(utc.getTime());
+    thisMonday.setUTCDate(thisMonday.getUTCDate() - (isoWeekday - 1));
+    const week = Math.round((thisMonday.getTime() - week1Monday.getTime()) / (7 * 86400000)) + 1;
+    return { year: isoYear, week, weekday: isoWeekday };
+}
+function fromISOWeekDate(weekDate) {
+    const { year, week } = weekDate;
+    const weekday = weekDate.weekday ?? 1;
+    if (!Number.isInteger(year) || !Number.isInteger(week) || !Number.isInteger(weekday)) {
+        return null;
+    }
+    if (week < 1 || week > 53 || weekday < 1 || weekday > 7) {
+        return null;
+    }
+    const jan4 = new Date(Date.UTC(year, 0, 4, 12));
+    jan4.setUTCFullYear(year);
+    const jan4IsoWeekday = jan4.getUTCDay() || 7;
+    const monday = new Date(jan4.getTime());
+    monday.setUTCDate(monday.getUTCDate() - (jan4IsoWeekday - 1) + (week - 1) * 7);
+    const thursday = new Date(monday.getTime());
+    thursday.setUTCDate(thursday.getUTCDate() + 3);
+    if (thursday.getUTCFullYear() !== year) {
+        return null;
+    }
+    const target = new Date(monday.getTime());
+    target.setUTCDate(target.getUTCDate() + (weekday - 1));
+    const local = new Date(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 12);
+    local.setFullYear(target.getUTCFullYear());
+    return local;
+}
+function toParsingComponents(weekDate, reference) {
+    const date = fromISOWeekDate(weekDate);
+    if (!date) {
+        return null;
+    }
+    const components = new ParsingComponents(reference ?? new ReferenceWithTimezone(), {
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+    });
+    if (weekDate.weekday != null) {
+        components.assign("weekday", date.getDay());
+    }
+    else {
+        components.imply("weekday", date.getDay());
+    }
+    return components;
+}
+//# sourceMappingURL=weekDates.js.map
+;// ./node_modules/chrono-node/dist/esm/common/parsers/ISOWeekDateParser.js
+
+
+
+const ISOWeekDateParser_PATTERN = new RegExp("([0-9]{4})-W([0-9]{2})(?:-([0-9]))?(?=\\W|$)", "i");
+const ISOWeekDateParser_YEAR_GROUP = 1;
+const WEEK_GROUP = 2;
+const WEEKDAY_GROUP = 3;
+class ISOWeekDateParser extends AbstractParserWithWordBoundaryChecking {
+    innerPattern() {
+        return ISOWeekDateParser_PATTERN;
+    }
+    innerExtract(context, match) {
+        const year = parseInt(match[ISOWeekDateParser_YEAR_GROUP], 10);
+        const week = parseInt(match[WEEK_GROUP], 10);
+        const weekday = match[WEEKDAY_GROUP] ? parseInt(match[WEEKDAY_GROUP], 10) : null;
+        if (week < 1 || week > 53) {
+            return null;
+        }
+        if (weekday != null) {
+            const start = toParsingComponents({ year, week, weekday }, context.reference);
+            if (!start) {
+                return null;
+            }
+            return context.createParsingResult(match.index, match[0], start).addTag("parser/ISOWeekDateParser");
+        }
+        const start = toParsingComponents({ year, week }, context.reference);
+        const end = toParsingComponents({ year, week, weekday: 7 }, context.reference);
+        if (!start || !end) {
+            return null;
+        }
+        end.delete("weekday");
+        end.imply("weekday", Weekday.SUNDAY);
+        return context.createParsingResult(match.index, match[0], start, end).addTag("parser/ISOWeekDateParser");
+    }
+}
+//# sourceMappingURL=ISOWeekDateParser.js.map
 ;// ./node_modules/chrono-node/dist/esm/common/refiners/MergeWeekdayComponentRefiner.js
 
 class MergeWeekdayComponentRefiner extends MergingRefiner {
@@ -39863,7 +40173,9 @@ class MergeWeekdayComponentRefiner extends MergingRefiner {
 
 
 
+
 function includeCommonConfiguration(configuration, strictMode = false) {
+    configuration.parsers.unshift(new ISOWeekDateParser());
     configuration.parsers.unshift(new ISOFormatParser());
     configuration.refiners.unshift(new MergeWeekdayComponentRefiner());
     configuration.refiners.unshift(new ExtractTimezoneOffsetRefiner());
@@ -40003,51 +40315,74 @@ function noon(reference) {
 
 
 
+
+
 const ENCasualDateParser_PATTERN = /(now|today|tonight|tomorrow|overmorrow|tmr|tmrw|yesterday|last\s*night)(?=\W|$)/i;
+const N_DAYS_PREFIX_PATTERN = new RegExp(`(?:^|\\W)((?:(${NUMBER_PATTERN})\\s+)?days?\\s+(before|after)\\s+)$`, "i");
 class ENCasualDateParser extends AbstractParserWithWordBoundaryChecking {
     innerPattern(context) {
         return ENCasualDateParser_PATTERN;
     }
     innerExtract(context, match) {
-        let targetDate = context.refDate;
-        const lowerText = match[0].toLowerCase();
-        let component = context.createParsingComponents();
-        switch (lowerText) {
-            case "now":
-                component = now(context.reference);
-                break;
-            case "today":
-                component = today(context.reference);
-                break;
-            case "yesterday":
-                component = yesterday(context.reference);
-                break;
-            case "tomorrow":
-            case "tmr":
-            case "tmrw":
-                component = tomorrow(context.reference);
-                break;
-            case "tonight":
-                component = tonight(context.reference);
-                break;
-            case "overmorrow":
-                component = theDayAfter(context.reference, 2);
-                break;
-            default:
-                if (lowerText.match(/last\s*night/)) {
-                    if (targetDate.getHours() > 6) {
-                        const previousDay = new Date(targetDate.getTime());
-                        previousDay.setDate(previousDay.getDate() - 1);
-                        targetDate = previousDay;
-                    }
-                    assignSimilarDate(component, targetDate);
-                    component.imply("hour", 0);
-                }
-                break;
-        }
-        component.addTag("parser/ENCasualDateParser");
-        return component;
+        const component = extractCasualDateComponent(context, match[0].toLowerCase());
+        const result = context.createParsingResult(match.index, match[0], component);
+        return tryMatchNDaysPrefix(context, result);
     }
+}
+function extractCasualDateComponent(context, lowerText) {
+    let targetDate = context.reference.getDateWithAdjustedTimezone();
+    let component = context.createParsingComponents();
+    switch (lowerText) {
+        case "now":
+            component = now(context.reference);
+            break;
+        case "today":
+            component = today(context.reference);
+            break;
+        case "yesterday":
+            component = yesterday(context.reference);
+            break;
+        case "tomorrow":
+        case "tmr":
+        case "tmrw":
+            component = tomorrow(context.reference);
+            break;
+        case "tonight":
+            component = tonight(context.reference);
+            break;
+        case "overmorrow":
+            component = theDayAfter(context.reference, 2);
+            break;
+        default:
+            if (lowerText.match(/last\s*night/)) {
+                if (targetDate.getHours() > 6) {
+                    const previousDay = new Date(targetDate.getTime());
+                    previousDay.setDate(previousDay.getDate() - 1);
+                    targetDate = previousDay;
+                }
+                assignSimilarDate(component, targetDate);
+                component.imply("hour", 0);
+            }
+            break;
+    }
+    component.addTag("parser/ENCasualDateParser");
+    return component;
+}
+function tryMatchNDaysPrefix(context, casual_date) {
+    const textBefore = context.text.substring(0, casual_date.index);
+    const prefixMatch = N_DAYS_PREFIX_PATTERN.exec(textBefore);
+    if (!prefixMatch) {
+        return casual_date;
+    }
+    const prefix = prefixMatch[1];
+    const numDays = prefixMatch[2] ? parseNumberPattern(prefixMatch[2]) : 1;
+    const isBefore = prefixMatch[3].toLowerCase() === "before";
+    const dayOffset = isBefore ? -numDays : numDays;
+    const component = ParsingComponents.createRelativeFromReference(ReferenceWithTimezone.fromResult(casual_date), {
+        day: dayOffset,
+    });
+    component.addTag("parser/ENCasualDateParser");
+    return context.createParsingResult(casual_date.index - prefix.length, prefix + casual_date.text, component);
 }
 //# sourceMappingURL=ENCasualDateParser.js.map
 ;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENCasualTimeParser.js
@@ -40100,7 +40435,7 @@ const ENWeekdayParser_PATTERN = new RegExp("(?:(?:\\,|\\(|\\（)\\s*)?" +
     "(?:\\s*(?:of\\s*)?(this|last|past|next)\\s*week)?" +
     "(?=\\W|$)", "i");
 const ENWeekdayParser_PREFIX_GROUP = 1;
-const WEEKDAY_GROUP = 2;
+const ENWeekdayParser_WEEKDAY_GROUP = 2;
 const POSTFIX_GROUP = 3;
 class ENWeekdayParser extends AbstractParserWithWordBoundaryChecking {
     innerPattern() {
@@ -40122,7 +40457,7 @@ class ENWeekdayParser extends AbstractParserWithWordBoundaryChecking {
         else if (modifierWord == "this") {
             modifier = "this";
         }
-        const weekday_word = match[WEEKDAY_GROUP].toLowerCase();
+        const weekday_word = match[ENWeekdayParser_WEEKDAY_GROUP].toLowerCase();
         let weekday;
         if (WEEKDAY_DICTIONARY[weekday_word] !== undefined) {
             weekday = WEEKDAY_DICTIONARY[weekday_word];
@@ -40138,7 +40473,10 @@ class ENWeekdayParser extends AbstractParserWithWordBoundaryChecking {
             else {
                 weekday = refWeekday - 1;
                 weekday = modifier == "last" ? weekday - 1 : weekday + 1;
-                weekday = (weekday % 5) + 1;
+                weekday = ((weekday + 5) % 5) + 1;
+            }
+            if (modifier == "next") {
+                modifier = "this";
             }
         }
         else {
@@ -40175,7 +40513,7 @@ class ENRelativeDateFormatParser extends AbstractParserWithWordBoundaryChecking 
             return ParsingComponents.createRelativeFromReference(context.reference, timeUnits);
         }
         const components = context.createParsingComponents();
-        let date = new Date(context.reference.instant.getTime());
+        let date = context.reference.getDateWithAdjustedTimezone();
         if (unitWord.match(/week/i)) {
             date.setDate(date.getDate() - date.getDay());
             components.imply("day", date.getDate());
@@ -40266,7 +40604,7 @@ class SlashDateFormatParser {
             result.start.assign("year", year);
         }
         else {
-            const year = findYearClosestToRef(context.refDate, day, month);
+            const year = findYearClosestToRef(context.reference, day, month);
             result.start.imply("year", year);
         }
         return result.addTag("parser/SlashDateFormatParser");
@@ -40329,7 +40667,7 @@ class ENMergeRelativeAfterDateRefiner extends MergingRefiner {
         if (IsNegativeFollowingReference(nextResult)) {
             timeUnits = reverseDuration(timeUnits);
         }
-        const components = ParsingComponents.createRelativeFromReference(ReferenceWithTimezone.fromDate(currentResult.start.date()), timeUnits);
+        const components = ParsingComponents.createRelativeFromReference(ReferenceWithTimezone.fromResult(currentResult), timeUnits);
         return new ParsingResult(currentResult.reference, currentResult.index, `${currentResult.text}${textBetween}${nextResult.text}`, components);
     }
 }
@@ -40340,10 +40678,10 @@ class ENMergeRelativeAfterDateRefiner extends MergingRefiner {
 
 
 function hasImpliedEarlierReferenceDate(result) {
-    return result.text.match(/\s+(before|from)$/i) != null;
+    return result.text.match(/\s+before$/i) != null;
 }
 function hasImpliedLaterReferenceDate(result) {
-    return result.text.match(/\s+(after|since)$/i) != null;
+    return result.text.match(/\s+(after|since|from)$/i) != null;
 }
 class ENMergeRelativeFollowByDateRefiner extends MergingRefiner {
     patternBetween() {
@@ -40363,7 +40701,7 @@ class ENMergeRelativeFollowByDateRefiner extends MergingRefiner {
         if (hasImpliedEarlierReferenceDate(currentResult)) {
             duration = reverseDuration(duration);
         }
-        const components = ParsingComponents.createRelativeFromReference(ReferenceWithTimezone.fromDate(nextResult.start.date()), duration);
+        const components = ParsingComponents.createRelativeFromReference(ReferenceWithTimezone.fromResult(nextResult), duration);
         return new ParsingResult(nextResult.reference, currentResult.index, `${currentResult.text}${textBetween}${nextResult.text}`, components);
     }
 }
@@ -40433,85 +40771,6 @@ class ENUnlikelyFormatFilter extends Filter {
     }
 }
 //# sourceMappingURL=ENUnlikelyFormatFilter.js.map
-;// ./node_modules/chrono-node/dist/esm/locales/en/refiners/ENEndOfPeriodRefiner.js
-
-const PREFIX_PATTERN = /\b(?:last\s+day|end)\s+of\s+(?:the\s+)?$/i;
-const RELATIVE_PERIOD_PATTERN = /^(this|last|past|next)\s*(week|month|year)$/i;
-const RELATIVE_YEAR_SUFFIX_PATTERN = /^\s+(this|last|past|next)\s+year(?=\W|$)/i;
-function modifierOffset(modifier) {
-    return modifier === "next" ? 1 : modifier === "last" || modifier === "past" ? -1 : 0;
-}
-class ENEndOfPeriodRefiner {
-    refine(context, results) {
-        results.forEach((result) => {
-            const prefix = context.text.substring(0, result.index).match(PREFIX_PATTERN);
-            if (!prefix) {
-                return;
-            }
-            const relativePeriod = result.text.match(RELATIVE_PERIOD_PATTERN);
-            if (relativePeriod) {
-                const modifier = relativePeriod[1].toLowerCase();
-                this.moveToEndOfRelativePeriod(context, result, modifier, relativePeriod[2].toLowerCase());
-            }
-            else if (result.start.isCertain("month") && !result.start.isCertain("day")) {
-                this.moveToEndOfMonth(context, result);
-            }
-            else {
-                return;
-            }
-            result.start.imply("hour", 12);
-            result.start.imply("minute", 0);
-            result.start.imply("second", 0);
-            result.start.imply("millisecond", 0);
-            if (!result.start.isCertain("timezoneOffset")) {
-                result.start.delete("timezoneOffset");
-            }
-            result.index -= prefix[0].length;
-            result.text = prefix[0] + result.text;
-            result.addTag("refiner/ENEndOfPeriodRefiner");
-        });
-        return results;
-    }
-    moveToEndOfRelativePeriod(context, result, modifier, period) {
-        const offset = modifierOffset(modifier);
-        const referenceDate = context.reference.getDateWithAdjustedTimezone();
-        let lastDay;
-        if (period === "week") {
-            lastDay = new Date(referenceDate.getTime());
-            lastDay.setDate(referenceDate.getDate() + (6 - referenceDate.getDay()) + offset * 7);
-        }
-        else if (period === "month") {
-            lastDay = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + offset + 1, 0);
-        }
-        else {
-            lastDay = new Date(referenceDate.getFullYear() + offset, 11, 31);
-        }
-        result.start.assign("day", lastDay.getDate());
-        result.start.assign("month", lastDay.getMonth() + 1);
-        result.start.assign("year", lastDay.getFullYear());
-        result.start.delete("weekday");
-        result.start.imply("weekday", lastDay.getDay());
-    }
-    moveToEndOfMonth(context, result) {
-        let year = result.start.get("year");
-        const month = result.start.get("month");
-        const suffix = context.text.substring(result.index + result.text.length).match(RELATIVE_YEAR_SUFFIX_PATTERN);
-        if (suffix) {
-            const modifier = suffix[1].toLowerCase();
-            const referenceYear = context.reference.getDateWithAdjustedTimezone().getFullYear();
-            year = referenceYear + modifierOffset(modifier);
-            result.start.assign("year", year);
-            result.text += suffix[0];
-        }
-        if (!result.start.isCertain("year")) {
-            const lastDayInReferenceYear = new Date(year, month, 0).getDate();
-            year = findYearClosestToRef(context.reference.getDateWithAdjustedTimezone(), lastDayInReferenceYear, month);
-            result.start.imply("year", year);
-        }
-        result.start.assign("day", new Date(year, month, 0).getDate());
-    }
-}
-//# sourceMappingURL=ENEndOfPeriodRefiner.js.map
 ;// ./node_modules/chrono-node/dist/esm/locales/en/parsers/ENEndOfCurrentMonthParser.js
 
 const ENEndOfCurrentMonthParser_PATTERN = /(?:last\s+day|end)\s+of\s+(?:the\s+)?month(?=\W|$)/i;
@@ -40560,6 +40819,8 @@ class ENEndOfCurrentMonthParser extends AbstractParserWithWordBoundaryChecking {
 
 
 
+
+
 class ENDefaultConfiguration {
     createCasualConfiguration(littleEndian = false) {
         const option = this.createConfiguration(false, littleEndian);
@@ -40578,11 +40839,13 @@ class ENDefaultConfiguration {
             parsers: [
                 new SlashDateFormatParser(littleEndian),
                 new ENTimeUnitWithinFormatParser(strictMode),
+                new ENTimeUnitRangeParser(strictMode),
                 new ENMonthNameLittleEndianParser(),
                 new ENMonthNameMiddleEndianParser(littleEndian),
                 new ENWeekdayParser(),
                 new ENSlashMonthFormatParser(),
                 new ENTimeExpressionParser(strictMode),
+                new ENBetweenTimeExpressionParser(strictMode),
                 new ENTimeUnitAgoFormatParser(strictMode),
                 new ENTimeUnitLaterFormatParser(strictMode),
                 new ENYearMonthNameParser(),
@@ -40626,8 +40889,7 @@ class Chrono {
         const context = new ParsingContext(text, referenceDate, option);
         let results = [];
         this.parsers.forEach((parser) => {
-            const parsedResults = Chrono.executeParser(context, parser);
-            results = results.concat(parsedResults);
+            Chrono.executeParser(context, parser, results);
         });
         results.sort((a, b) => {
             return a.index - b.index;
@@ -40637,8 +40899,7 @@ class Chrono {
         });
         return results;
     }
-    static executeParser(context, parser) {
-        const results = [];
+    static executeParser(context, parser, results) {
         const pattern = parser.pattern(context);
         const originalText = context.text;
         let remainingText = context.text;
@@ -40670,7 +40931,6 @@ class Chrono {
             remainingText = originalText.substring(parsedIndex + parsedText.length);
             match = pattern.exec(remainingText);
         }
-        return results;
     }
 }
 class ParsingContext {
@@ -40728,6 +40988,7 @@ function parseDate(text, ref, option) {
 }
 //# sourceMappingURL=index.js.map
 ;// ./node_modules/chrono-node/dist/esm/index.js
+
 
 
 
